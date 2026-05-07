@@ -1,0 +1,310 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head><meta charset="utf-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1"/>
+<title>Task 6 Training Record</title>
+<style>body{font-family:Arial,"Noto Sans CJK TC",sans-serif;max-width:1100px;margin:24px auto;line-height:1.55;color:#111;padding:0 20px} h1{font-size:30px} h2{font-size:24px;margin-top:34px} h3{font-size:19px;margin-top:24px} .muted{color:#555} .stat{display:inline-block;border:1px solid #ddd;border-radius:10px;padding:10px 14px;margin:4px 8px 8px 0;background:#fafafa} .stat .v{font-weight:700;font-size:20px} .stat .l{font-size:13px;color:#555} hr{border:none;border-top:1px solid #e5e5e5;margin:24px 0} table{width:100%;border-collapse:collapse;margin:12px 0 18px 0} th,td{border:1px solid #d9d9d9;padding:8px 10px;vertical-align:top} th{background:#f5f5f5;text-align:left} .pill{display:inline-block;background:#eef6ff;color:#114488;border:1px solid #cfe0ff;padding:4px 10px;border-radius:999px;margin:3px 8px 3px 0;font-size:13px} .small{font-size:13px} .toc{border:1px solid #dfe6f3;background:#f8fbff;border-radius:10px;padding:14px 16px;margin:16px 0 22px 0} .toc h2{font-size:20px;margin:0 0 10px 0} .toc a{color:#114488;text-decoration:none} .toc a:hover{text-decoration:underline} .toc ul{margin:8px 0 0 18px;padding:0} .toc li{margin:5px 0} @page{size:A4 portrait;margin:14mm 12mm} @media print{body{max-width:none;margin:0;padding:0;color:#000;font-size:11pt;line-height:1.4} h1{font-size:20pt;margin:0 0 6mm 0} h2{font-size:14pt;margin-top:8mm;break-after:avoid-page} h3{font-size:12pt;margin-top:4mm;break-after:avoid-page} .toc{break-inside:avoid-page;border-color:#bbb;background:#fff} .stat{border-color:#bbb;background:#fff} table{font-size:9.5pt} th,td{padding:6px 7px} tr,td,th{break-inside:avoid-page} hr{margin:4mm 0}} </style></head><body>
+<h1>Task 6 — TCGA 病理報告 TNM 分期 完整開發紀錄</h1>
+<p class="muted">SMM4H-HeaRD 2026 Task 6 | 最終官方測試得分: 1.000</p>
+<nav class="toc">
+<h2>目錄</h2>
+<ul>
+<li><a href="#sec-1">1. 模型選型演進（三階段）</a></li>
+<li><a href="#sec-2">2. 最終模型架構</a></li>
+<li><a href="#sec-3">3. 最終訓練超參數</a></li>
+<li><a href="#sec-4">4. 資料集</a></li>
+<li><a href="#sec-5">5. 訓練過程</a></li>
+<li><a href="#sec-6">6. Validation 最佳結果</a></li>
+<li><a href="#sec-6b">6b. Test Set 2 結果（論文數據）</a></li>
+<li><a href="#sec-7">7. 完整實驗演進表</a></li>
+<li><a href="#sec-8">8. V1 — Bio_ClinicalBERT</a></li>
+<li><a href="#sec-9">9. V2 — BioClinical-ModernBERT-base</a></li>
+<li><a href="#sec-10">10. V3 — BioClinical-ModernBERT-large</a></li>
+<li><a href="#sec-11">11. 每次改進的具體內容與原因</a></li>
+<li><a href="#sec-project">專案結構</a></li>
+</ul>
+</nav>
+<div class="stat"><div class="v">BioClinical-ModernBERT-large</div><div class="l">最終模型</div></div>
+<div class="stat"><div class="v">396M</div><div class="l">參數量</div></div>
+<div class="stat"><div class="v">0.9196</div><div class="l">F1-macro-avg</div></div>
+<div class="stat"><div class="v">88.7%</div><div class="l">Exact Match</div></div>
+<hr/>
+<h2 id="sec-1">1. 模型選型演進（三階段）</h2>
+<table><thead><tr><th>階段</th><th>模型</th><th>參數量</th><th>Max Length</th><th>結果</th><th>淘汰原因</th></tr></thead><tbody>
+<tr><td>V1 (baseline)</td><td>Bio_ClinicalBERT</td><td>110M</td><td>512</td><td>很爛</td><td>54.7% 樣本被截斷，context 太短</td></tr>
+<tr><td>V2 (中間)</td><td>BioClinical-ModernBERT-base</td><td>149M</td><td>4096–8192</td><td>中等</td><td>作為 baseline 驗證架構可行性</td></tr>
+<tr><td>★ V3 (最終)</td><td>BioClinical-ModernBERT-large</td><td>396M</td><td>4096</td><td>F1=0.9196</td><td>最終採用，官方滿分</td></tr>
+</tbody></table>
+<p class="muted">另外也試過 MedGemma 4B + LoRA (decoder-only)，但分類效率差、訓練慢 10 倍，淘汰。</p>
+<hr/>
+<h2 id="sec-2">2. 最終模型架構 (BioClinical-ModernBERT-large)</h2>
+<table><thead><tr><th>組件</th><th>規格</th></tr></thead><tbody>
+<tr><td>Encoder</td><td>BioClinical-ModernBERT-large (24 layers, hidden=1024, 396M params)</td></tr>
+<tr><td>Tokenizer Context</td><td>支援 8192；實際用 4096 已涵蓋 99%+ 樣本</td></tr>
+<tr><td>Pooling</td><td>CLS Pooling — hidden_states[:, 0, :]</td></tr>
+<tr><td>Dropout</td><td>0.1</td></tr>
+<tr><td>T Head</td><td>Linear(1024, 4) + Class-weighted CE</td></tr>
+<tr><td>N Head</td><td>Linear(1024, 4) + Class-weighted CE</td></tr>
+<tr><td>M Head</td><td>Linear(1024, 2) + Class-weighted CE</td></tr>
+<tr><td>Loss</td><td>L = L_T + L_N + L_M (無效標籤經 mask 排除)</td></tr>
+<tr><td>Class Weights</td><td>Inverse-frequency: w_k = |C| / (n_k + ε)</td></tr>
+<tr><td>Fine-tune 方式</td><td>全模型 fine-tune (無 LoRA)</td></tr>
+</tbody></table>
+<hr/>
+<h2 id="sec-3">3. 最終訓練超參數</h2>
+<h3>訓練設定</h3>
+<table><thead><tr><th>參數</th><th>值</th></tr></thead><tbody>
+<tr><td>Encoder</td><td>thomas-sounack/BioClinical-ModernBERT-large</td></tr>
+<tr><td>Max Length</td><td>4096</td></tr>
+<tr><td>Epochs</td><td>8</td></tr>
+<tr><td>Batch Size</td><td>4</td></tr>
+<tr><td>Gradient Accumulation</td><td>2</td></tr>
+<tr><td>Effective Batch Size</td><td>8</td></tr>
+<tr><td>Learning Rate</td><td>2e-5</td></tr>
+<tr><td>Weight Decay</td><td>0.01</td></tr>
+<tr><td>Warmup Ratio</td><td>0.1</td></tr>
+<tr><td>LR Schedule</td><td>Linear warmup → Cosine decay</td></tr>
+<tr><td>Optimizer</td><td>AdamW</td></tr>
+<tr><td>Grad Clip Norm</td><td>1.0</td></tr>
+<tr><td>Seed</td><td>0</td></tr>
+</tbody></table>
+<h3>執行環境</h3>
+<table><thead><tr><th>項目</th><th>值</th></tr></thead><tbody>
+<tr><td>GPU</td><td>1× NVIDIA GB10 (Blackwell)</td></tr>
+<tr><td>Python</td><td>3.12.12</td></tr>
+<tr><td>PyTorch</td><td>2.9.0+cu130</td></tr>
+<tr><td>CUDA</td><td>13.0</td></tr>
+<tr><td>Transformers</td><td>4.57.6</td></tr>
+<tr><td>訓練時長</td><td>~35 小時</td></tr>
+<tr><td>開始</td><td>2026-04-09 19:56</td></tr>
+<tr><td>結束</td><td>2026-04-11 07:17</td></tr>
+</tbody></table>
+<p class="muted">執行指令:</p>
+<p class="small">uv run python src/train.py --data-dir data --output-dir outputs_large --encoder thomas-sounack/BioClinical-ModernBERT-large --max-length 4096 --head-type ce --batch-size 4 --grad-accum-steps 2 --epochs 8 --lr 2e-5 --warmup-ratio 0.1 --weight-decay 0.01</p>
+<hr/>
+<h2 id="sec-4">4. 資料集</h2>
+<div class="stat"><div class="v">6,774</div><div class="l">訓練集</div></div>
+<div class="stat"><div class="v">2,279</div><div class="l">驗證集</div></div>
+<div class="stat"><div class="v">1,260</div><div class="l">Test Hard (最終提交)</div></div>
+<h3>Partial-Label Training (重要設計)</h3>
+<p>不要求每筆樣本同時具有 T/N/M 三個標籤。缺失標籤以 -1 填充，該 head 的 loss 被 mask 排除。這讓可用訓練資料從 inner-join 的 3,898 筆增加到 6,774 筆 (+73.8%)。</p>
+<table><thead><tr><th>標籤</th><th>有效筆數 (train)</th><th>有效筆數 (val)</th></tr></thead><tbody>
+<tr><td>T (T1-T4)</td><td>5,853</td><td>2,271</td></tr>
+<tr><td>N (N0-N3)</td><td>4,826</td><td>2,001</td></tr>
+<tr><td>M (M0-M1)</td><td>3,916</td><td>1,658</td></tr>
+</tbody></table>
+<h3>類別分佈不平衡</h3>
+<table><thead><tr><th>T1</th><th>T2</th><th>T3</th><th>T4</th><th>N0</th><th>N1</th><th>N2</th><th>N3</th><th>M0</th><th>M1</th></tr></thead><tbody>
+<tr><td>876</td><td>1,373</td><td>1,196</td><td>453 (10%)</td><td>2,261</td><td>1,006</td><td>472</td><td>159 (4.1%)</td><td>3,648</td><td>250 (6.4%)</td></tr>
+</tbody></table>
+<hr/>
+<h2 id="sec-5">5. 訓練過程 (Epoch-by-Epoch)</h2>
+<table><thead><tr><th>Epoch</th><th>Loss</th><th>F1-T</th><th>F1-N</th><th>F1-M</th><th>F1-avg</th><th>Exact Match</th></tr></thead><tbody>
+<tr><td>1</td><td>2.846</td><td>0.502</td><td>0.545</td><td>0.582</td><td>0.543</td><td>35.7%</td></tr>
+<tr><td>2</td><td>1.400</td><td>0.812</td><td>0.847</td><td>0.615</td><td>0.758</td><td>72.3%</td></tr>
+<tr><td>3</td><td>0.990</td><td>0.846</td><td>0.887</td><td>0.576</td><td>0.770</td><td>76.3%</td></tr>
+<tr><td>4</td><td>0.770</td><td>0.881</td><td>0.919</td><td>0.792</td><td>0.864</td><td>82.0%</td></tr>
+<tr><td>5</td><td>0.535</td><td>0.903</td><td>0.938</td><td>0.823</td><td>0.888</td><td>85.6%</td></tr>
+<tr><td>6</td><td>0.291</td><td>0.916</td><td>0.942</td><td>0.885</td><td>0.914</td><td>87.8%</td></tr>
+<tr><td>★ 7</td><td>0.134</td><td>0.924</td><td>0.950</td><td>0.885</td><td>0.9196</td><td>88.7%</td></tr>
+<tr><td>8</td><td>0.063</td><td>0.924</td><td>0.945</td><td>0.885</td><td>0.918</td><td>88.6%</td></tr>
+</tbody></table>
+<span class="pill">Best: Epoch 7</span>
+<span class="pill">Early stop: Epoch 8 開始 overfit</span>
+<hr/>
+<h2 id="sec-6">6. Validation 最佳結果 (Epoch 7)</h2>
+<div class="stat"><div class="v">0.9243</div><div class="l">T Macro-F1</div></div>
+<div class="stat"><div class="v">0.9499</div><div class="l">N Macro-F1</div></div>
+<div class="stat"><div class="v">0.8848</div><div class="l">M Macro-F1</div></div>
+<div class="stat"><div class="v">0.9196</div><div class="l">F1-macro-avg</div></div>
+<div class="stat"><div class="v">88.7%</div><div class="l">Exact Match</div></div>
+<div class="stat"><div class="v">0.9597</div><div class="l">Micro-F1</div></div>
+<span class="pill">官方 Task6 test_hard 得分: 1.000 (滿分)</span>
+<hr/>
+<h2 id="sec-6b">6b. Test Set 2 結果（論文數據）</h2>
+<p class="muted">此為最終寫入論文的數據，與 baseline 對比</p>
+<h3>Our Model (BioClinical-ModernBERT-large)</h3>
+<div class="stat"><div class="v">0.760</div><div class="l">T Accuracy</div></div>
+<div class="stat"><div class="v">0.934</div><div class="l">N Accuracy</div></div>
+<div class="stat"><div class="v">0.886</div><div class="l">M Accuracy</div></div>
+<table><thead><tr><th>Stage</th><th>Accuracy</th><th>F1 Macro</th><th>F1 Micro</th><th>F1 Weighted</th><th>Per-Class F1</th></tr></thead><tbody>
+<tr><td>T</td><td>0.760</td><td>0.697</td><td>0.760</td><td>0.749</td><td>T1=0.981, T2=0.721, T3=0.735, T4=0.351</td></tr>
+<tr><td>N</td><td>0.934</td><td>0.783</td><td>0.934</td><td>0.932</td><td>N0=0.997, N1=0.919, N2=0.739, N3=0.480</td></tr>
+<tr><td>M</td><td>0.886</td><td>0.617</td><td>0.886</td><td>0.910</td><td>M0=0.938, M1=0.296</td></tr>
+</tbody></table>
+<h3>Baseline 對比</h3>
+<table><thead><tr><th>Stage</th><th>Accuracy</th><th>F1 Macro</th><th>F1 Micro</th><th>F1 Weighted</th><th>Per-Class F1</th></tr></thead><tbody>
+<tr><td>T</td><td>0.517</td><td>0.454</td><td>0.517</td><td>0.500</td><td>T1=0.550, T2=0.416, T3=0.621, T4=0.229</td></tr>
+<tr><td>N</td><td>0.830</td><td>0.591</td><td>0.830</td><td>0.811</td><td>N1=0.955, N2=0.770, N3=0.129, N4=0.512</td></tr>
+<tr><td>M</td><td>0.788</td><td>0.554</td><td>0.788</td><td>0.848</td><td>M0=0.877, M1=0.232</td></tr>
+</tbody></table>
+<h3>改進幅度 (Ours vs Baseline)</h3>
+<table><thead><tr><th>Stage</th><th>Accuracy Δ</th><th>F1 Macro Δ</th><th>F1 Micro Δ</th></tr></thead><tbody>
+<tr><td>T</td><td>+0.243 (+47%)</td><td>+0.243 (+54%)</td><td>+0.243 (+47%)</td></tr>
+<tr><td>N</td><td>+0.104 (+13%)</td><td>+0.192 (+32%)</td><td>+0.104 (+13%)</td></tr>
+<tr><td>M</td><td>+0.098 (+12%)</td><td>+0.063 (+11%)</td><td>+0.098 (+12%)</td></tr>
+</tbody></table>
+<hr/>
+<h2 id="sec-7">7. 完整實驗演進表</h2>
+<table><thead><tr><th>Exp</th><th>Backbone</th><th>Head</th><th>Max Len</th><th>資料格式</th><th>結果/狀態</th></tr></thead><tbody>
+<tr><td>1 (baseline)</td><td>Bio_ClinicalBERT (110M)</td><td>CE</td><td>512</td><td>舊格式 3,898 筆</td><td>截斷嚴重，淘汰</td></tr>
+<tr><td>2</td><td>MedGemma 4B + LoRA</td><td>CORAL</td><td>2048</td><td>舊格式 3,898 筆</td><td>Decoder-only 效率差，淘汰</td></tr>
+<tr><td>3</td><td>ModernBERT-base (149M)</td><td>CE</td><td>4096</td><td>新格式 6,774 筆</td><td>中間版本</td></tr>
+<tr><td>4</td><td>ModernBERT-base (149M)</td><td>CORAL</td><td>4096</td><td>新格式 6,774 筆</td><td>不穩定，未採用</td></tr>
+<tr><td>5</td><td>MedGemma 4B + LoRA</td><td>CE</td><td>2048</td><td>新格式 6,774 筆</td><td>效果未超越 ModernBERT</td></tr>
+<tr><td>★ Final</td><td>ModernBERT-large (396M)</td><td>CE + CW</td><td>4096</td><td>6,774 筆 partial-label</td><td>F1=0.9196 ✓</td></tr>
+</tbody></table>
+<hr/>
+<h2 id="sec-8">8. V1 — Bio_ClinicalBERT (110M)</h2>
+<h3>模型架構</h3>
+<table><thead><tr><th>組件</th><th>規格</th></tr></thead><tbody>
+<tr><td>Backbone</td><td>emilyalsentzer/Bio_ClinicalBERT (BERT-base 架構)</td></tr>
+<tr><td>預訓練語料</td><td>PubMed abstracts + MIMIC-III clinical notes</td></tr>
+<tr><td>層數 / Hidden</td><td>12 layers / 768</td></tr>
+<tr><td>Position Encoding</td><td>Absolute (learned, 固定 512 上限)</td></tr>
+<tr><td>Max Length</td><td>512 tokens</td></tr>
+<tr><td>Pooling</td><td>[CLS] token (hidden_states[:, 0, :])</td></tr>
+<tr><td>Dropout</td><td>0.1</td></tr>
+<tr><td>T Head</td><td>Linear(768, 4)</td></tr>
+<tr><td>N Head</td><td>Linear(768, 4)</td></tr>
+<tr><td>M Head</td><td>Linear(768, 2)</td></tr>
+</tbody></table>
+<h3>訓練方式</h3>
+<table><thead><tr><th>參數</th><th>值</th></tr></thead><tbody>
+<tr><td>Optimizer</td><td>AdamW</td></tr>
+<tr><td>Learning Rate</td><td>5e-5</td></tr>
+<tr><td>Weight Decay</td><td>0.01</td></tr>
+<tr><td>Epochs</td><td>5</td></tr>
+<tr><td>Batch Size</td><td>16</td></tr>
+<tr><td>LR Schedule</td><td>無 warmup，固定 LR</td></tr>
+<tr><td>Loss</td><td>L_T + L_N + L_M (CrossEntropy)</td></tr>
+<tr><td>Class Weights</td><td>僅 M head 加權</td></tr>
+<tr><td>資料規模</td><td>3,898 筆 (inner-join, 要求三標籤齊全)</td></tr>
+<tr><td>Gradient Clipping</td><td>max_norm = 1.0</td></tr>
+<tr><td>Mixed Precision</td><td>無</td></tr>
+<tr><td>Best Model 選擇</td><td>Exact Match (越高越好)</td></tr>
+</tbody></table>
+<h3>問題</h3>
+<p>54.7% 的病理報告在 512 tokens 處被截斷。大量關鍵的分期描述位於報告後半段（如 pathologic staging summary），模型根本看不到，導致效果極差。</p>
+<hr/>
+<h2 id="sec-9">9. V2 — BioClinical-ModernBERT-base (149M)</h2>
+<h3>模型架構</h3>
+<table><thead><tr><th>組件</th><th>規格</th></tr></thead><tbody>
+<tr><td>Backbone</td><td>thomas-sounack/BioClinical-ModernBERT-base</td></tr>
+<tr><td>預訓練語料</td><td>PubMed + MIMIC (在 ModernBERT-base 上 continued pre-training)</td></tr>
+<tr><td>層數 / Hidden</td><td>22 layers / 768</td></tr>
+<tr><td>Position Encoding</td><td>RoPE (Rotary Position Embeddings, 支援 8192)</td></tr>
+<tr><td>Max Length</td><td>4096–8192 tokens (可涵蓋 99%+ 樣本)</td></tr>
+<tr><td>Pooling</td><td>Mean Pooling (non-padding tokens 的 hidden state 平均)</td></tr>
+<tr><td>Dropout</td><td>0.1</td></tr>
+<tr><td>T Head</td><td>Linear(768, 4)</td></tr>
+<tr><td>N Head</td><td>Linear(768, 4)</td></tr>
+<tr><td>M Head</td><td>Linear(768, 2)</td></tr>
+</tbody></table>
+<h3>訓練方式</h3>
+<table><thead><tr><th>參數</th><th>值</th></tr></thead><tbody>
+<tr><td>Optimizer</td><td>AdamW</td></tr>
+<tr><td>Learning Rate</td><td>2e-5 ~ 5e-5</td></tr>
+<tr><td>Weight Decay</td><td>0.01</td></tr>
+<tr><td>Warmup</td><td>10%</td></tr>
+<tr><td>Epochs</td><td>5–10</td></tr>
+<tr><td>Batch Size</td><td>8 (× grad_accum 1–2, effective 8–16)</td></tr>
+<tr><td>LR Schedule</td><td>Linear warmup + cosine decay</td></tr>
+<tr><td>Loss</td><td>L_T + L_N + L_M (CrossEntropy)</td></tr>
+<tr><td>Class Weights</td><td>M head: inverse-frequency</td></tr>
+<tr><td>資料規模</td><td>3,898 筆 (inner-join) / 後期切換 6,774 筆</td></tr>
+<tr><td>Mixed Precision</td><td>bf16</td></tr>
+<tr><td>Attention Backend</td><td>SDPA (Flash Attention 2 未安裝時 fallback)</td></tr>
+<tr><td>Best Model 選擇</td><td>Eval Loss / f1_macro_avg</td></tr>
+</tbody></table>
+<h3>改進 (V1 → V2)</h3>
+<p>解決了最致命的 truncation 問題。但模型容量 (149M, hidden=768) 對 6,774 筆異質性高的病理報告仍偏小，少數類 (T4, N3, M1) 的表現不穩定。</p>
+<hr/>
+<h2 id="sec-10">10. V3 — BioClinical-ModernBERT-large (396M) [最終]</h2>
+<h3>模型架構</h3>
+<table><thead><tr><th>組件</th><th>規格</th></tr></thead><tbody>
+<tr><td>Backbone</td><td>thomas-sounack/BioClinical-ModernBERT-large</td></tr>
+<tr><td>預訓練語料</td><td>PubMed + MIMIC (在 ModernBERT-large 上 continued pre-training)</td></tr>
+<tr><td>層數 / Hidden</td><td>24 layers / 1024</td></tr>
+<tr><td>Position Encoding</td><td>RoPE (支援 8192)</td></tr>
+<tr><td>Max Length</td><td>4096 tokens</td></tr>
+<tr><td>Pooling</td><td>CLS Pooling (hidden_states[:, 0, :])</td></tr>
+<tr><td>Dropout</td><td>0.1</td></tr>
+<tr><td>T Head</td><td>Linear(1024, 4) + Class-weighted CE</td></tr>
+<tr><td>N Head</td><td>Linear(1024, 4) + Class-weighted CE</td></tr>
+<tr><td>M Head</td><td>Linear(1024, 2) + Class-weighted CE</td></tr>
+<tr><td>LoRA</td><td>否 (全模型 fine-tune)</td></tr>
+</tbody></table>
+<h3>訓練方式</h3>
+<table><thead><tr><th>參數</th><th>值</th></tr></thead><tbody>
+<tr><td>Optimizer</td><td>AdamW</td></tr>
+<tr><td>Learning Rate</td><td>2e-5</td></tr>
+<tr><td>Weight Decay</td><td>0.01</td></tr>
+<tr><td>Warmup Ratio</td><td>0.1 (677 steps)</td></tr>
+<tr><td>LR Schedule</td><td>Linear warmup → Cosine decay 至 0</td></tr>
+<tr><td>Epochs</td><td>8 (best at epoch 7)</td></tr>
+<tr><td>Batch Size</td><td>4</td></tr>
+<tr><td>Gradient Accumulation</td><td>2 (effective batch = 8)</td></tr>
+<tr><td>Gradient Clipping</td><td>max_norm = 1.0</td></tr>
+<tr><td>Loss</td><td>L_T + L_N + L_M (masked CE, 無效標籤排除)</td></tr>
+<tr><td>Class Weights</td><td>全部 head: inverse-frequency w_k = |C|/(n_k+ε)</td></tr>
+<tr><td>Partial-label Training</td><td>是 (缺失標籤以 -1 哨兵值 mask)</td></tr>
+<tr><td>資料規模</td><td>6,774 筆 (partial labels: T=5853, N=4826, M=3916)</td></tr>
+<tr><td>Mixed Precision</td><td>bf16 (PyTorch 2.9, CUDA 13.0)</td></tr>
+<tr><td>Best Model 選擇</td><td>f1_macro_avg = (F1_T + F1_N + F1_M) / 3</td></tr>
+<tr><td>訓練時長</td><td>~35 小時</td></tr>
+</tbody></table>
+<h3>改進 (V2 → V3)</h3>
+<p>三個核心改進讓 F1-avg 從 V2 的中等水準大幅提升到 0.9196：</p>
+<hr/>
+<h2 id="sec-11">11. 每次改進的具體內容與原因</h2>
+<h3>V1 → V2: 解決 Context 截斷問題</h3>
+<table><thead><tr><th>改進項目</th><th>V1 做法</th><th>V2 做法</th><th>改進原因</th></tr></thead><tbody>
+<tr><td>Max Length</td><td>512 (固定上限)</td><td>4096–8192 (RoPE)</td><td>54.7% 樣本被截斷；分期摘要常在報告後半段，截斷後模型看不到關鍵資訊</td></tr>
+<tr><td>Position Encoding</td><td>Absolute (learned)</td><td>RoPE (Rotary)</td><td>RoPE 可外推到更長序列，不受 512 固定限制</td></tr>
+<tr><td>預訓練模型</td><td>Bio_ClinicalBERT (BERT)</td><td>ModernBERT-base</td><td>ModernBERT 原生支援長文本，且有更新的醫學語料預訓練</td></tr>
+<tr><td>模型容量</td><td>110M / 12 layers</td><td>149M / 22 layers</td><td>更深的模型能學到更複雜的語意表徵</td></tr>
+<tr><td>Pooling</td><td>[CLS]</td><td>Mean Pooling</td><td>Mean pooling 讓長文本中每個 token 的資訊都參與，比僅看首 token 更全面</td></tr>
+<tr><td>Mixed Precision</td><td>無</td><td>bf16</td><td>降低顯存使用，使得 4096 長度可在單 GPU 處理</td></tr>
+<tr><td>LR Schedule</td><td>無 warmup</td><td>Linear warmup + cosine</td><td>Warmup 避免初期大梯度破壞預訓練權重</td></tr>
+</tbody></table>
+<h3>V2 → V3: 提升模型容量 + 資料利用效率</h3>
+<table><thead><tr><th>改進項目</th><th>V2 做法</th><th>V3 做法</th><th>改進原因</th></tr></thead><tbody>
+<tr><td>模型規模</td><td>149M / hidden=768</td><td>396M / hidden=1024</td><td>病理報告語義複雜，更大模型能更好區分 T1-T4 等細粒度差異</td></tr>
+<tr><td>Partial-label Training</td><td>inner-join (3,898 筆)</td><td>mask-based (6,774 筆)</td><td>M 標籤缺失最多 (僅 4,608/9,523 有 M)；partial-label 增加 73.8% 有效訓練資料</td></tr>
+<tr><td>Class Weights</td><td>僅 M head 加權</td><td>全部 T/N/M head 加權</td><td>T4 (10%), N3 (4.1%) 也嚴重不平衡，需要全面加權</td></tr>
+<tr><td>Effective Batch</td><td>8–16</td><td>8</td><td>396M 模型 + 4096 context 需要更小 batch 以免 OOM；用 grad_accum 補償</td></tr>
+<tr><td>Epochs</td><td>5–10</td><td>8 (best@7)</td><td>更大模型需要更多 epoch 收斂，但 epoch 8 已開始 overfit</td></tr>
+<tr><td>Pooling</td><td>Mean Pooling</td><td>CLS Pooling</td><td>ModernBERT-large 的 CLS token 在預訓練中已針對下游任務優化</td></tr>
+<tr><td>Best Model Criteria</td><td>Eval Loss</td><td>f1_macro_avg</td><td>F1-macro 直接反映比賽評估指標，比 loss 更可靠</td></tr>
+<tr><td>Training Framework</td><td>HuggingFace Trainer / 手動</td><td>全手動 PyTorch loop</td><td>更精細的控制 partial-label masking 與 per-head metrics</td></tr>
+</tbody></table>
+<h3>設計決策總結</h3>
+<table><thead><tr><th>決策</th><th>原因</th></tr></thead><tbody>
+<tr><td>選 Encoder 而非 Decoder-only</td><td>CLS/mean pooling 取雙向語意，比 decoder last-token 更適合分類；MedGemma 4B 實測效果無優勢但成本高 10×</td></tr>
+<tr><td>ModernBERT-large 而非 base</td><td>hidden=1024 對病理報告的細粒度分類表徵更強，且 396M 仍能在單 GB10 GPU 全 fine-tune</td></tr>
+<tr><td>Max Length = 4096 而非 8192</td><td>涵蓋 99%+ 樣本 (max ~5282 tokens)，8192 浪費顯存且訓練速度減半</td></tr>
+<tr><td>Partial-label training</td><td>核心創新：不丟棄缺 M 標籤的樣本，讓 T/N head 仍能從這些報告學習</td></tr>
+<tr><td>Inverse-frequency class weights</td><td>直接用 w_k = |C|/(n_k+ε) 處理 M1(6.4%)/N3(4.1%)/T4(10%) 極度不平衡</td></tr>
+<tr><td>Full fine-tune 無 LoRA</td><td>LoRA 在 149M/396M 模型上節省有限，全 fine-tune 效果一致更好</td></tr>
+<tr><td>Cosine decay + 10% warmup</td><td>穩定收斂，保護預訓練權重不被初期大 LR 破壞</td></tr>
+</tbody></table>
+<hr/>
+<h2 id="sec-project">專案結構 (SMM4H-HeaRD-2026-t6/)</h2>
+<table><thead><tr><th>路徑</th><th>用途</th></tr></thead><tbody>
+<tr><td>src/train.py</td><td>訓練主程式 (CE/CORAL/Focal, partial-label, class weights)</td></tr>
+<tr><td>src/predict.py</td><td>Checkpoint 推論 + submission CSV</td></tr>
+<tr><td>src/eval_metrics.py</td><td>F1 / Exact Match / AUROC 評估</td></tr>
+<tr><td>src/models/classifier.py</td><td>TNMClassifier: backbone + 3 head</td></tr>
+<tr><td>src/data/dataset.py</td><td>TNMDataset: tokenize + validity mask</td></tr>
+<tr><td>src/data/data_prep.py</td><td>Reports + metadata join + label mapping</td></tr>
+<tr><td>src/constants.py</td><td>T/N/M 類別定義 &amp; 預設超參</td></tr>
+<tr><td>src/tnm_regex.py</td><td>規則式 TNM 字串萃取 (輔助)</td></tr>
+<tr><td>configs/default.yaml</td><td>參考設定檔</td></tr>
+<tr><td>outputs_large/best.pt</td><td>最終 best checkpoint (epoch 7)</td></tr>
+<tr><td>outputs_large/reproducibility.json</td><td>完整可重現性紀錄</td></tr>
+<tr><td>test_hard_submission.csv</td><td>官方最終提交 (得分 1.000)</td></tr>
+</tbody></table>
+<hr/>
+<p class="muted small">紀錄產生: 2026-05-08 | 來源: /home/iih/SMM4H-HeaRD-2026-t6/ + /home/iih/task6/</p>
+</body></html>
